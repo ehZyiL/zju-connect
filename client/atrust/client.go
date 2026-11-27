@@ -245,7 +245,28 @@ func GetAuthInfoList(serverAddress string, serverPort int, bindInterface string,
 			}
 		}
 	}()
-	sess := auth.NewSession(serverHost, tlsKeyLogWriter, dialer.DialContext)
+	return authInfoListContext(context.Background(), serverHost, dialer, tlsKeyLogWriter)
+}
+
+// GetAuthInfoListContext uses the caller's network policy and cancels the HTTP
+// request itself, rather than merely abandoning a background goroutine.
+// The caller retains ownership of the supplied underlay.
+func GetAuthInfoListContext(ctx context.Context, serverAddress string, serverPort int, under client.UnderlayDialer) ([]auth.AuthInfo, error) {
+	host := serverAddress
+	if serverPort != 0 && serverPort != 443 {
+		host = net.JoinHostPort(serverAddress, fmt.Sprint(serverPort))
+	}
+	return authInfoListContext(ctx, host, under, nil)
+}
+
+func authInfoListContext(ctx context.Context, host string, under client.UnderlayDialer, keyLog io.Writer) ([]auth.AuthInfo, error) {
+	if under == nil {
+		return nil, errors.New("authentication discovery requires an underlay")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sess := auth.NewSessionContext(ctx, host, keyLog, under.DialContext)
 	return sess.GetAuthInfoList()
 }
 

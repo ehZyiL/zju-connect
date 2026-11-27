@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mythologyli/zju-connect/client"
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/underlay"
+	"net"
 )
 
 // ResourceData returns the clientResource JSON Setup parsed, for debugging
@@ -46,6 +48,23 @@ type OnlineStatus struct {
 // GUI uses while a helper process owns the only live tunnel, so the user can
 // still ask "is this login still mine?".
 func CheckSavedOnline(server string, port int, clientData []byte) (OnlineStatus, error) {
+	under, err := underlay.New(underlay.Options{AutoDetect: true})
+	if err != nil {
+		return OnlineStatus{}, fmt.Errorf("创建底层拨号器：%w", err)
+	}
+	defer func() { _ = under.Close() }()
+	return CheckSavedOnlineContext(context.Background(), server, port, clientData, under)
+}
+
+// CheckSavedOnlineContext borrows the host underlay and propagates cancellation
+// into the portal request. It does not open a second VPN session.
+func CheckSavedOnlineContext(ctx context.Context, server string, port int, clientData []byte, under client.UnderlayDialer) (OnlineStatus, error) {
+	if under == nil {
+		return OnlineStatus{}, errors.New("saved session probe requires an underlay")
+	}
+	if err := ctx.Err(); err != nil {
+		return OnlineStatus{}, err
+	}
 	var cd auth.ClientAuthData
 	if err := json.Unmarshal(clientData, &cd); err != nil {
 		return OnlineStatus{}, fmt.Errorf("会话文件无法解析：%w", err)
@@ -53,17 +72,11 @@ func CheckSavedOnline(server string, port int, clientData []byte) (OnlineStatus,
 	if len(cd.Cookies) == 0 {
 		return OnlineStatus{}, errors.New("会话文件里没有 cookie")
 	}
-	under, err := underlay.New(underlay.Options{AutoDetect: true})
-	if err != nil {
-		return OnlineStatus{}, fmt.Errorf("创建底层拨号器：%w", err)
-	}
-	defer func() { _ = under.Close() }()
-
 	host := server
 	if port != 0 && port != 443 {
-		host = fmt.Sprintf("%s:%d", server, port)
+		host = net.JoinHostPort(server, fmt.Sprint(port))
 	}
-	sess := auth.NewSessionContext(context.Background(), host, nil, under.DialContext)
+	sess := auth.NewSessionContext(ctx, host, nil, under.DialContext)
 	sess.Restore(cd.DeviceID, "", cd.Cookies)
 	username, code, message, err := sess.OnlineProbe()
 	status := OnlineStatus{Username: username, Code: code, Message: message}

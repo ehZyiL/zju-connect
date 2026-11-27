@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mythologyli/zju-connect/client"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
 	"github.com/mythologyli/zju-connect/client/easyconnect"
 	"github.com/mythologyli/zju-connect/dial"
@@ -26,7 +27,15 @@ import (
 
 // Run owns one VPN session and one loopback listener until stop or pipe EOF.
 // Long-lived stack cleanup is process-scoped, matching the upstream CLI.
-func Run(input io.Reader, output io.Writer) (exitCode int) {
+type RunOptions struct {
+	UnderlayFactory func(context.Context) (client.ManagedUnderlay, error)
+}
+
+func Run(input io.Reader, output io.Writer) int {
+	return RunWithOptions(input, output, RunOptions{})
+}
+
+func RunWithOptions(input io.Reader, output io.Writer, options RunOptions) (exitCode int) {
 	scanner := scanMessages(input)
 	if !scanner.Scan() {
 		return 1
@@ -36,7 +45,7 @@ func Run(input io.Reader, output io.Writer) (exitCode int) {
 		return 1
 	}
 	if first.Type == "certificate_probe" && first.Config == nil {
-		return probeCertificate(first, output)
+		return probeCertificateWithOptions(first, output, options)
 	}
 	if first.Type != "start" || first.Config == nil {
 		return 1
@@ -65,7 +74,7 @@ func Run(input io.Reader, output io.Writer) (exitCode int) {
 		_ = c.emit(Message{Type: "error", Error: err.Error()})
 		return 1
 	}
-	if err := serve(c, cfg); err != nil {
+	if err := serve(c, cfg, options); err != nil {
 		if ctx.Err() == nil {
 			_ = c.emit(Message{Type: "error", Error: safeError(err)})
 		}
@@ -97,10 +106,17 @@ func validateConfig(cfg Config) error {
 	return nil
 }
 
-func serve(c *control, cfg Config) error {
-	u, err := underlay.New(underlay.Options{})
+func serve(c *control, cfg Config, options RunOptions) error {
+	factory := options.UnderlayFactory
+	if factory == nil {
+		factory = func(context.Context) (client.ManagedUnderlay, error) { return underlay.New(underlay.Options{}) }
+	}
+	u, err := factory(c.ctx)
 	if err != nil {
 		return err
+	}
+	if u == nil {
+		return errors.New("worker underlay factory returned no dialer")
 	}
 	defer u.Close()
 	vpn := easyconnect.NewClient(easyconnect.Options{
@@ -156,7 +172,13 @@ func serve(c *control, cfg Config) error {
 		defer cancel()
 		_ = hook_func.ExecTerminalFunc(ctx)
 	}()
-	r := resolve.NewResolver(vpnStack, remoteDNS, "", 60, domains, dnsResources, remoteDNS != "")
+	var publicDNS client.DialContextFunc
+	if dns, ok := u.(interface {
+		DialDNS(context.Context, string, string) (net.Conn, error)
+	}); ok {
+		publicDNS = dns.DialDNS
+	}
+	r := resolve.NewResolverWithSecondaryDial(vpnStack, remoteDNS, "", 60, domains, dnsResources, remoteDNS != "", publicDNS)
 	r.EnableSplitDNS(cfg.InternalDomains)
 	defer r.Close()
 	d := dial.NewDialer(vpnStack, r, ipResources, false, "")

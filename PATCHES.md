@@ -48,3 +48,21 @@ kernel and patched uTLS before replacing its embedded source.
 No live gateway login, real captcha/WeCom browser interaction, session takeover,
 privileged adapter/route installation or throughput acceptance was performed in
 P4. These remain necessary before calling the merged kernel release-ready.
+
+## Android host underlay (R1, 2026-11-27)
+
+- `client.ManagedUnderlay` and `desktop.RunWithOptions` give each Worker explicit
+  ownership of its injected network policy. Desktop `Run` remains a default
+  wrapper and Worker IPC stays v7.
+- aTrust discovery and saved-session probes now have context/underlay entry
+  points. The legacy functions keep their default desktop behavior.
+- Android Worker startup accepts non-secret physical DNS/epoch/UID-bypass
+  parameters. `underlay.NewUIDExcluded` avoids Linux auto-binding and requires
+  host confirmation; a network change requires rebuilding the owning session.
+- Public resolver traffic and certificate observations accept an injected
+  underlay. Internal DNS continues to use its VPN stack.
+
+Linux package builds and an Android arm64 Worker build completed. Automated
+regressions are deferred to the product's later test stage at the user's request;
+no real Android VPN/UID-bypass or gateway test has been performed. The new
+interfaces do not prove that a device excludes child processes from its VPN.

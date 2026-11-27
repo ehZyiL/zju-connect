@@ -21,6 +21,13 @@ type UnderlayDialer interface {
 	ExcludeIP(ip net.IP)
 }
 
+// ManagedUnderlay adds lifecycle ownership for application and worker factories.
+// A session or worker closes its own dialer; protocol clients only borrow it.
+type ManagedUnderlay interface {
+	UnderlayDialer
+	Close() error
+}
+
 type IPResource struct {
 	IPMin           net.IP
 	IPMax           net.IP

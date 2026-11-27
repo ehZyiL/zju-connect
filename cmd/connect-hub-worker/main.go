@@ -28,5 +28,9 @@ func main() {
 	}
 	os.Stdout, os.Stderr = null, null
 	log.SetOutput(io.Discard)
-	os.Exit(desktop.Run(input, output))
+	options, err := runtimeOptions()
+	if err != nil {
+		os.Exit(1)
+	}
+	os.Exit(desktop.RunWithOptions(input, output, options))
 }

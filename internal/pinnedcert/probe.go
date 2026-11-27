@@ -18,6 +18,13 @@ import (
 // sends only a TLS handshake: no HTTP request, credentials or client certificate.
 // Its result must be explicitly approved before becoming an authentication pin.
 func Probe(ctx context.Context, address string) (*x509.Certificate, error) {
+	return ProbeWithDial(ctx, address, (&net.Dialer{}).DialContext)
+}
+
+func ProbeWithDial(ctx context.Context, address string, dial func(context.Context, string, string) (net.Conn, error)) (*x509.Certificate, error) {
+	if dial == nil {
+		return nil, errors.New("certificate probe requires an underlay")
+	}
 	host, port, err := net.SplitHostPort(address)
 	n, portErr := strconv.Atoi(port)
 	if err != nil || host == "" || portErr != nil || n < 1 || n > 65535 || strings.ContainsAny(host, "/?#@\\ \t\r\n") {
@@ -25,7 +32,7 @@ func Probe(ctx context.Context, address string) (*x509.Certificate, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	raw, err := dial(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
 	}

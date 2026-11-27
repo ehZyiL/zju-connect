@@ -416,6 +416,12 @@ func (r *Resolver) Close() {
 const FakeIPPrefix = "198.18.0.0/16"
 
 func NewResolver(stack stack.Stack, remoteDNSServer, secondaryDNSServer string, ttl uint64, domainResources client.DomainResources, dnsResource map[string][]net.IP, useRemoteDNS bool) *Resolver {
+	return NewResolverWithSecondaryDial(stack, remoteDNSServer, secondaryDNSServer, ttl, domainResources, dnsResource, useRemoteDNS, nil)
+}
+
+// NewResolverWithSecondaryDial fixes public DNS transport before requests start.
+// Internal DNS keeps using the selected VPN stack and never uses this dialer.
+func NewResolverWithSecondaryDial(stack stack.Stack, remoteDNSServer, secondaryDNSServer string, ttl uint64, domainResources client.DomainResources, dnsResource map[string][]net.IP, useRemoteDNS bool, secondaryDial client.DialContextFunc) *Resolver {
 	//domainSuffixTree := domainsuffixtrie.NewDomainSuffixTrie[bool]()
 	//for domain := range domainResource {
 	//	_ = domainSuffixTree.AddDomainSuffix(domain, true)
@@ -452,7 +458,11 @@ func NewResolver(stack stack.Stack, remoteDNSServer, secondaryDNSServer string, 
 		useRemoteDNS: useRemoteDNS,
 	}
 
-	if secondaryDNSServer != "" {
+	if secondaryDial != nil {
+		resolver.secondaryResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return secondaryDial(ctx, network, "physical-dns:53")
+		}}
+	} else if secondaryDNSServer != "" {
 		resolver.secondaryResolver = &net.Resolver{
 			PreferGo: true,
 			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {

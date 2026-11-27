@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/mythologyli/zju-connect/internal/pinnedcert"
@@ -17,8 +18,28 @@ import (
 // This branch never constructs an EasyConnect client or reads saved credentials.
 // Its input is one endpoint. EOF is normal, and the probe has its own timeout.
 func probeCertificate(first Message, output io.Writer) int {
+	return probeCertificateWithOptions(first, output, RunOptions{})
+}
+
+func probeCertificateWithOptions(first Message, output io.Writer, options RunOptions) int {
 	reply := Message{Version: Version, Session: first.Session, Type: "certificate", Address: first.Address}
-	cert, err := pinnedcert.Probe(context.Background(), first.Address)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var cert *x509.Certificate
+	var err error
+	if options.UnderlayFactory != nil {
+		under, factoryErr := options.UnderlayFactory(ctx)
+		if factoryErr != nil {
+			err = factoryErr
+		} else if under == nil {
+			err = errors.New("certificate probe requires an underlay")
+		} else {
+			defer under.Close()
+			cert, err = pinnedcert.ProbeWithDial(ctx, first.Address, under.DialContext)
+		}
+	} else {
+		cert, err = pinnedcert.Probe(ctx, first.Address)
+	}
 	if err != nil {
 		reply.Type = "error"
 		reply.Error = "无法读取网关证书，请检查地址和网络后重试"
