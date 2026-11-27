@@ -44,6 +44,16 @@ func RunWithOptions(input io.Reader, output io.Writer, options RunOptions) (exit
 	if json.Unmarshal(scanner.Bytes(), &first) != nil || first.Version != Version || first.Session == "" {
 		return 1
 	}
+	// A local, credential-free probe lets a host reject an incompatible Worker
+	// before it retrieves secrets or starts either VPN protocol. This optional
+	// v7 request does not advertise session-specific strict UDP capabilities.
+	if first.Type == "capabilities_probe" && first.Config == nil {
+		if err := json.NewEncoder(output).Encode(Message{Version: Version, Session: first.Session, Type: "capabilities",
+			Capabilities: []string{"worker_v7", "certificate_probe", "flow_prepare", "dns_query"}}); err != nil {
+			return 1
+		}
+		return 0
+	}
 	if first.Type == "certificate_probe" && first.Config == nil {
 		return probeCertificateWithOptions(first, output, options)
 	}

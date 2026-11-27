@@ -66,3 +66,12 @@ Linux package builds and an Android arm64 Worker build completed. Automated
 regressions are deferred to the product's later test stage at the user's request;
 no real Android VPN/UID-bypass or gateway test has been performed. The new
 interfaces do not prove that a device excludes child processes from its VPN.
+
+## Android Worker preflight (R4, 2026-11-27)
+
+`internal/desktop/run.go` accepts an optional credential-free
+`capabilities_probe` request before login and returns Worker v7 capabilities.
+Normal start, certificate probe and session messages retain their v7 format.
+This reports protocol features only; strict UDP remains a session capability.
+Linux/Android builds are checked by the product. Regression and device evidence
+remain deferred to the concentrated testing stage.
