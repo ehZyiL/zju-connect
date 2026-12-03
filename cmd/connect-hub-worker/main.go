@@ -8,9 +8,12 @@ import (
 	"os"
 	"runtime/debug"
 
+	"github.com/mythologyli/zju-connect/hublicense"
 	"github.com/mythologyli/zju-connect/internal/desktop"
 	"github.com/mythologyli/zju-connect/stack/gvisor"
 )
+
+var desktopLicenseBuild string
 
 func main() {
 	gvisor.ProcessExitOnShutdown = true
@@ -31,6 +34,12 @@ func main() {
 	options, err := runtimeOptions()
 	if err != nil {
 		os.Exit(1)
+	}
+	if desktopLicenseBuild != "" {
+		options.LicenseTrust, err = hublicense.ParseEmbeddedTrust(desktopLicenseBuild)
+		if err != nil {
+			os.Exit(1)
+		}
 	}
 	os.Exit(desktop.RunWithOptions(input, output, options))
 }

@@ -87,7 +87,7 @@ func (c *control) acceptDNS(m Message) bool {
 		return false
 	}
 	handler := c.dnsHandler
-	if handler == nil || len(c.dnsPending) >= MaxDNSRequests || c.ctx.Err() != nil {
+	if handler == nil || len(c.dnsPending) >= MaxDNSRequests || !c.acceptsNewWork() {
 		c.dnsMu.Unlock()
 		_ = c.emit(Message{Type: "dns_result", RequestID: m.RequestID, Error: "DNS service is unavailable or busy"})
 		return true

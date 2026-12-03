@@ -16,6 +16,7 @@ import (
 	"github.com/mythologyli/zju-connect/client/authchallenge"
 	"github.com/mythologyli/zju-connect/client/easyconnect"
 	"github.com/mythologyli/zju-connect/dial"
+	"github.com/mythologyli/zju-connect/hublicense"
 	"github.com/mythologyli/zju-connect/internal/hook_func"
 	"github.com/mythologyli/zju-connect/resolve"
 	"github.com/mythologyli/zju-connect/service"
@@ -29,6 +30,7 @@ import (
 // Long-lived stack cleanup is process-scoped, matching the upstream CLI.
 type RunOptions struct {
 	UnderlayFactory func(context.Context) (client.ManagedUnderlay, error)
+	LicenseTrust    *hublicense.Trust
 }
 
 func Run(input io.Reader, output io.Writer) int {
@@ -48,8 +50,12 @@ func RunWithOptions(input io.Reader, output io.Writer, options RunOptions) (exit
 	// before it retrieves secrets or starts either VPN protocol. This optional
 	// v7 request does not advertise session-specific strict UDP capabilities.
 	if first.Type == "capabilities_probe" && first.Config == nil {
+		capabilities := []string{"worker_v7", "certificate_probe", "flow_prepare", "dns_query"}
+		if options.LicenseTrust != nil {
+			capabilities = append(capabilities, licenseCapability)
+		}
 		if err := json.NewEncoder(output).Encode(Message{Version: Version, Session: first.Session, Type: "capabilities",
-			Capabilities: []string{"worker_v7", "certificate_probe", "flow_prepare", "dns_query"}}); err != nil {
+			Capabilities: capabilities}); err != nil {
 			return 1
 		}
 		return 0
@@ -57,12 +63,23 @@ func RunWithOptions(input io.Reader, output io.Writer, options RunOptions) (exit
 	if first.Type == "certificate_probe" && first.Config == nil {
 		return probeCertificateWithOptions(first, output, options)
 	}
-	if first.Type != "start" || first.Config == nil {
-		return 1
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := &control{ctx: ctx, cancel: cancel, session: first.Session, encoder: json.NewEncoder(output)}
+	if options.LicenseTrust != nil {
+		c.license = hublicense.NewGuard(options.LicenseTrust, "worker", c.session, "desktop.use")
+		if !c.requireLicense(scanner, first) {
+			return 1
+		}
+		go c.license.Monitor(ctx, cancel)
+		first = Message{}
+		if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &first) != nil || first.Version != Version || first.Session != c.session {
+			return 1
+		}
+	}
+	if first.Type != "start" || first.Config == nil || !c.acceptsNewWork() {
+		return 1
+	}
 	defer func() {
 		if recover() != nil {
 			_ = c.emit(Message{Type: "error", Error: "VPN 核心遇到异常，连接已结束"})

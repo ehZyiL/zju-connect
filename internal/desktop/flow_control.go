@@ -31,7 +31,7 @@ func (c *control) acceptFlow(m Message) bool {
 	if maxDeadline := time.Now().Add(45 * time.Second); deadline.After(maxDeadline) {
 		deadline = maxDeadline
 	}
-	if c.ctx.Err() != nil || !deadline.After(time.Now()) || len(c.flowPending) >= MaxFlowRequests || c.flowPending[m.RequestID] != nil {
+	if !c.acceptsNewWork() || !deadline.After(time.Now()) || len(c.flowPending) >= MaxFlowRequests || c.flowPending[m.RequestID] != nil {
 		c.flowMu.Unlock()
 		return c.emit(Message{Type: "flow_ready", RequestID: m.RequestID, Error: "flow unavailable, expired or busy"}) == nil
 	}

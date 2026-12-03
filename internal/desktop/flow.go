@@ -76,7 +76,7 @@ func newDesktopVPNOnlySOCKS(c *control, cfg Config, aliases *captureAliases, all
 		socks5.WithResolver(deferredFlowResolver{}),
 		socks5.WithRule(&socks5.PermitCommand{EnableConnect: true, EnableAssociate: allowUDP}),
 		socks5.WithAssociateHandle(func(_ context.Context, writer io.Writer, req *socks5.Request) error {
-			if flowID(req.AuthContext.Payload["username"], cfg.SocksUser) == "" {
+			if !c.acceptsNewWork() || flowID(req.AuthContext.Payload["username"], cfg.SocksUser) == "" {
 				return socks5.SendReply(writer, statute.RepRuleFailure, nil)
 			}
 			return serveStrictUDP(c.ctx, writer, req, udpFlows, func(ctx context.Context, network, target string) (net.Conn, error) {
@@ -136,6 +136,9 @@ func desktopDial(c *control, cfg Config, req *socks5.Request, network, addr stri
 }
 
 func desktopDialContext(parent context.Context, c *control, cfg Config, req *socks5.Request, network, addr string, dialFlow func(context.Context, string, string) (net.Conn, FlowResult, error)) (net.Conn, error) {
+	if !c.acceptsNewWork() {
+		return nil, net.ErrClosed
+	}
 	id := flowID(req.AuthContext.Payload["username"], cfg.SocksUser)
 	ctx, finish, err := c.beginFlow(id)
 	result := FlowResult{Target: addr, Route: "unknown"}

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/mythologyli/zju-connect/hublicense"
 )
 
 type control struct {
@@ -30,6 +32,7 @@ type control struct {
 	flowMu      sync.Mutex
 	flowPending map[string]*flowRequest
 	flowSlots   chan struct{}
+	license     *hublicense.Guard
 }
 
 func (c *control) emit(m Message) error {
@@ -75,6 +78,17 @@ func (c *control) accept(m Message) bool {
 	if m.Type == "stop" {
 		c.cancel()
 		return false
+	}
+	if c.license != nil {
+		switch m.Type {
+		case "license_begin":
+			return m.Config == nil && c.issueLicenseChallenge()
+		case "license_grant":
+			return c.acceptLicenseGrant(m)
+		case "license_pause":
+			c.license.Pause()
+			return true
+		}
 	}
 	if m.Type == "trim_memory" {
 		go func() {

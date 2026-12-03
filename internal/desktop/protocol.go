@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"net"
 	"strconv"
@@ -133,6 +134,7 @@ type Message struct {
 	FlowReporting bool              `json:"flowReporting,omitempty"`
 	Flow          *FlowResult       `json:"flow,omitempty"`
 	Certificate   *CertificateInfo  `json:"certificate,omitempty"`
+	LicenseProof  json.RawMessage   `json:"licenseProof,omitempty"`
 }
 
 // DecodeUDPFrame accepts a complete, unfragmented IPv4/domain SOCKS datagram.
