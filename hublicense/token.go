@@ -17,6 +17,12 @@ import (
 
 const MaxTokenSize = 8 << 10
 
+// tokenClockSkew is how far a licence may be dated in the future when the
+// verifying process's clock runs behind the issuer's. Homes without a working
+// time sync are routinely tens of seconds off, and a short-lived licence that
+// is rejected for that reason would lock the desktop out of its own renewal.
+const tokenClockSkew int64 = 120
+
 var (
 	ErrLicense = errors.New("invalid Connect Hub runtime license")
 	encoding   = base64.RawURLEncoding.Strict()
@@ -89,7 +95,7 @@ func (claims Claims) valid(issuer string, now int64) bool {
 		// revision grows with each administrator edit. Pin only that a revision was
 		// present: pinning the initial value would revoke every client as soon as an
 		// operator changed a device quota.
-		claims.Sequence < 1 || claims.PolicyRevision < 1 || claims.IssuedAt < 1 || claims.IssuedAt > now ||
+		claims.Sequence < 1 || claims.PolicyRevision < 1 || claims.IssuedAt < 1 || claims.IssuedAt > now+tokenClockSkew ||
 		claims.NotBefore != claims.IssuedAt || claims.Expires <= now || claims.Expires-claims.IssuedAt > 4200 {
 		return false
 	}
