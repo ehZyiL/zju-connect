@@ -85,7 +85,11 @@ func (claims Claims) valid(issuer string, now int64) bool {
 	if claims.Issuer != issuer || claims.Audience != "connect-hub-runtime" || claims.ServiceID != "connect-hub-desktop" || claims.Subject == "" ||
 		!identifier.MatchString(claims.DeviceID) || !identifier.MatchString(claims.RunID) || !identifier.MatchString(claims.ID) ||
 		!digestString(claims.DeviceJKT) || !digestString(claims.Confirmation.JKT) || claims.DeviceJKT == claims.Confirmation.JKT ||
-		claims.Sequence < 1 || claims.PolicyRevision != 1 || claims.IssuedAt < 1 || claims.IssuedAt > now ||
+		// The issuing service re-checks the user's policy on every licence, and its
+		// revision grows with each administrator edit. Pin only that a revision was
+		// present: pinning the initial value would revoke every client as soon as an
+		// operator changed a device quota.
+		claims.Sequence < 1 || claims.PolicyRevision < 1 || claims.IssuedAt < 1 || claims.IssuedAt > now ||
 		claims.NotBefore != claims.IssuedAt || claims.Expires <= now || claims.Expires-claims.IssuedAt > 4200 {
 		return false
 	}
