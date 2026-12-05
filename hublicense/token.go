@@ -59,18 +59,17 @@ func (claims Claims) Allows(feature string) bool {
 type LeasePolicy struct {
 	Audience    string
 	ServiceID   string
-	TokenType   string
 	Features    []string
 	BaseFeature string
 	MaxTTL      int64
 }
 
 const (
-	legacyAudience   = "connect-hub-runtime"
-	legacyServiceID  = "connect-hub-desktop"
-	legacyTokenType  = "connect-hub-license+jwt"
-	legacyMaxTTL     = int64(4200)
-	legacyBaseFeatur = "desktop.use"
+	legacyAudience    = "connect-hub-runtime"
+	legacyServiceID   = "connect-hub-desktop"
+	licenseTokenType  = "connect-hub-license+jwt"
+	legacyMaxTTL      = int64(4200)
+	legacyBaseFeature = "desktop.use"
 )
 
 var legacyFeatures = []string{"desktop.use", "relay.share", "relay.join", "cleanup.run"}
@@ -82,14 +81,11 @@ func (policy LeasePolicy) withDefaults() LeasePolicy {
 	if policy.ServiceID == "" {
 		policy.ServiceID = legacyServiceID
 	}
-	if policy.TokenType == "" {
-		policy.TokenType = legacyTokenType
-	}
 	if len(policy.Features) == 0 {
 		policy.Features = legacyFeatures
 	}
 	if policy.BaseFeature == "" {
-		policy.BaseFeature = legacyBaseFeatur
+		policy.BaseFeature = legacyBaseFeature
 	}
 	if policy.MaxTTL <= 0 {
 		policy.MaxTTL = legacyMaxTTL
@@ -102,7 +98,7 @@ func (policy LeasePolicy) withDefaults() LeasePolicy {
 func (trust *Trust) configurePolicy(policy LeasePolicy) error {
 	policy = policy.withDefaults()
 	if !validPolicyToken(policy.Audience, 120) || !validPolicyToken(policy.ServiceID, 120) ||
-		!validPolicyToken(policy.TokenType, 120) || !validPolicyToken(policy.BaseFeature, 64) ||
+		!validPolicyToken(policy.BaseFeature, 64) ||
 		policy.MaxTTL < 60 || policy.MaxTTL > 86_400 || len(policy.Features) > 64 {
 		return ErrLicense
 	}
@@ -152,7 +148,7 @@ func (trust *Trust) Verify(token string, now time.Time) (Claims, error) {
 	}
 	var header map[string]string
 	if !decodeObject(parts[0], &header) || len(header) != 3 || header["alg"] != "RS256" ||
-		header["typ"] != trust.policyOrDefault().TokenType {
+		header["typ"] != licenseTokenType {
 		return Claims{}, ErrLicense
 	}
 	key := trust.keys[header["kid"]]

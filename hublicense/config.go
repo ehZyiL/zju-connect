@@ -63,7 +63,6 @@ func ParseEmbeddedTrust(encoded string) (*Trust, error) {
 	if err := trust.configurePolicy(LeasePolicy{
 		Audience:    config.Audience,
 		ServiceID:   config.ServiceID,
-		TokenType:   config.TokenType,
 		Features:    config.Features,
 		BaseFeature: config.BaseFeature,
 		MaxTTL:      config.MaxTTLSeconds,
