@@ -53,9 +53,93 @@ func (claims Claims) Allows(feature string) bool {
 	return slices.Contains(claims.Features, feature)
 }
 
+// LeasePolicy 是一个产品的许可约定：受众、服务标识、允许的 feature 与上限。
+// 零值表示沿用 Connect Hub 的历史约定（DefaultLeasePolicy），所以只支持一个
+// 产品的旧构建不需要任何改动。
+type LeasePolicy struct {
+	Audience    string
+	ServiceID   string
+	TokenType   string
+	Features    []string
+	BaseFeature string
+	MaxTTL      int64
+}
+
+const (
+	legacyAudience   = "connect-hub-runtime"
+	legacyServiceID  = "connect-hub-desktop"
+	legacyTokenType  = "connect-hub-license+jwt"
+	legacyMaxTTL     = int64(4200)
+	legacyBaseFeatur = "desktop.use"
+)
+
+var legacyFeatures = []string{"desktop.use", "relay.share", "relay.join", "cleanup.run"}
+
+func (policy LeasePolicy) withDefaults() LeasePolicy {
+	if policy.Audience == "" {
+		policy.Audience = legacyAudience
+	}
+	if policy.ServiceID == "" {
+		policy.ServiceID = legacyServiceID
+	}
+	if policy.TokenType == "" {
+		policy.TokenType = legacyTokenType
+	}
+	if len(policy.Features) == 0 {
+		policy.Features = legacyFeatures
+	}
+	if policy.BaseFeature == "" {
+		policy.BaseFeature = legacyBaseFeatur
+	}
+	if policy.MaxTTL <= 0 {
+		policy.MaxTTL = legacyMaxTTL
+	}
+	return policy
+}
+
+// configurePolicy 校验并落库产品约定。值都由签名后的构建配置提供，仍然做
+// 长度与字符集检查：一个错误的 audience 会让所有许可互认，必须在加载时失败。
+func (trust *Trust) configurePolicy(policy LeasePolicy) error {
+	policy = policy.withDefaults()
+	if !validPolicyToken(policy.Audience, 120) || !validPolicyToken(policy.ServiceID, 120) ||
+		!validPolicyToken(policy.TokenType, 120) || !validPolicyToken(policy.BaseFeature, 64) ||
+		policy.MaxTTL < 60 || policy.MaxTTL > 86_400 || len(policy.Features) > 64 {
+		return ErrLicense
+	}
+	seen := make(map[string]bool, len(policy.Features))
+	for _, feature := range policy.Features {
+		if !validPolicyToken(feature, 64) || seen[feature] {
+			return ErrLicense
+		}
+		seen[feature] = true
+	}
+	if !seen[policy.BaseFeature] {
+		return ErrLicense
+	}
+	policy.Features = slices.Clone(policy.Features)
+	trust.policy = policy
+	return nil
+}
+
+func validPolicyToken(value string, limit int) bool {
+	if value == "" || len(value) > limit {
+		return false
+	}
+	for _, character := range value {
+		switch {
+		case character >= 'a' && character <= 'z', character >= '0' && character <= '9',
+			character == '.', character == '-', character == '_', character == '+', character == '/':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 type Trust struct {
 	issuer string
 	keys   map[string]*rsa.PublicKey
+	policy LeasePolicy
 }
 
 func (trust *Trust) Verify(token string, now time.Time) (Claims, error) {
@@ -68,7 +152,7 @@ func (trust *Trust) Verify(token string, now time.Time) (Claims, error) {
 	}
 	var header map[string]string
 	if !decodeObject(parts[0], &header) || len(header) != 3 || header["alg"] != "RS256" ||
-		header["typ"] != "connect-hub-license+jwt" {
+		header["typ"] != trust.policyOrDefault().TokenType {
 		return Claims{}, ErrLicense
 	}
 	key := trust.keys[header["kid"]]
@@ -81,14 +165,22 @@ func (trust *Trust) Verify(token string, now time.Time) (Claims, error) {
 		return Claims{}, ErrLicense
 	}
 	var claims Claims
-	if !decodeObject(parts[1], &claims) || !claims.valid(trust.issuer, now.Unix()) {
+	if !decodeObject(parts[1], &claims) || !claims.valid(trust.issuer, now.Unix(), trust.policyOrDefault()) {
 		return Claims{}, ErrLicense
 	}
 	return claims, nil
 }
 
-func (claims Claims) valid(issuer string, now int64) bool {
-	if claims.Issuer != issuer || claims.Audience != "connect-hub-runtime" || claims.ServiceID != "connect-hub-desktop" || claims.Subject == "" ||
+// policyOrDefault 让零值 Trust（测试里直接构造的）沿用历史约定。
+func (trust *Trust) policyOrDefault() LeasePolicy {
+	if len(trust.policy.Features) == 0 && trust.policy.ServiceID == "" {
+		return LeasePolicy{}.withDefaults()
+	}
+	return trust.policy
+}
+
+func (claims Claims) valid(issuer string, now int64, policy LeasePolicy) bool {
+	if claims.Issuer != issuer || claims.Audience != policy.Audience || claims.ServiceID != policy.ServiceID || claims.Subject == "" ||
 		!identifier.MatchString(claims.DeviceID) || !identifier.MatchString(claims.RunID) || !identifier.MatchString(claims.ID) ||
 		!digestString(claims.DeviceJKT) || !digestString(claims.Confirmation.JKT) || claims.DeviceJKT == claims.Confirmation.JKT ||
 		// The issuing service re-checks the user's policy on every licence, and its
@@ -96,7 +188,7 @@ func (claims Claims) valid(issuer string, now int64) bool {
 		// present: pinning the initial value would revoke every client as soon as an
 		// operator changed a device quota.
 		claims.Sequence < 1 || claims.PolicyRevision < 1 || claims.IssuedAt < 1 || claims.IssuedAt > now+tokenClockSkew ||
-		claims.NotBefore != claims.IssuedAt || claims.Expires <= now || claims.Expires-claims.IssuedAt > 4200 {
+		claims.NotBefore != claims.IssuedAt || claims.Expires <= now || claims.Expires-claims.IssuedAt > policy.MaxTTL {
 		return false
 	}
 	seen := make(map[string]bool, len(claims.Features))
@@ -104,14 +196,14 @@ func (claims Claims) valid(issuer string, now int64) bool {
 		if seen[feature] {
 			return false
 		}
-		switch feature {
-		case "desktop.use", "relay.share", "relay.join", "cleanup.run":
+		switch {
+		case slices.Contains(policy.Features, feature):
 			seen[feature] = true
 		default:
 			return false
 		}
 	}
-	return seen["desktop.use"]
+	return seen[policy.BaseFeature]
 }
 
 func digestString(value string) bool {

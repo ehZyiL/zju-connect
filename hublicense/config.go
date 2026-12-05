@@ -18,6 +18,14 @@ func ParseEmbeddedTrust(encoded string) (*Trust, error) {
 	var config struct {
 		Issuer     string   `json:"issuer"`
 		PublicKeys []string `json:"publicKeys"`
+		// 多产品：构建配置可以声明本产品自己的许可约定。全部可选，
+		// 缺省即 Connect Hub 的历史约定，旧构建不受影响。
+		Audience      string   `json:"audience"`
+		ServiceID     string   `json:"serviceId"`
+		TokenType     string   `json:"tokenType"`
+		Features      []string `json:"features"`
+		BaseFeature   string   `json:"baseFeature"`
+		MaxTTLSeconds int64    `json:"maxTtlSeconds"`
 	}
 	if !decodeObject(encoded, &config) || len(config.PublicKeys) < 1 || len(config.PublicKeys) > 4 {
 		return nil, ErrLicense
@@ -51,6 +59,16 @@ func ParseEmbeddedTrust(encoded string) (*Trust, error) {
 			return nil, ErrLicense
 		}
 		trust.keys[keyID] = key
+	}
+	if err := trust.configurePolicy(LeasePolicy{
+		Audience:    config.Audience,
+		ServiceID:   config.ServiceID,
+		TokenType:   config.TokenType,
+		Features:    config.Features,
+		BaseFeature: config.BaseFeature,
+		MaxTTL:      config.MaxTTLSeconds,
+	}); err != nil {
+		return nil, err
 	}
 	return trust, nil
 }
