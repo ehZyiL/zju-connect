@@ -24,6 +24,9 @@ const (
 	udpConntrackTTL            = 120 * time.Second
 	icmpConntrackTTL           = 30 * time.Second
 	defaultConntrackTTL        = 60 * time.Second
+	// conntrackSweepInterval bounds how often the full LRU expiry walk runs.
+	// Every outbound packet used to trigger it under the table lock.
+	conntrackSweepInterval = time.Second
 )
 
 const (
@@ -78,7 +81,10 @@ type conntrackMgr struct {
 	ttl        time.Duration
 	maxEntries int
 	now        func() time.Time
-	closed     bool
+	// nextSweep throttles removeExpiredLocked so the expiry walk stays off the
+	// per-packet path. The zero value sweeps on the first call.
+	nextSweep time.Time
+	closed    bool
 }
 
 func newConntrackMgr() *conntrackMgr {
@@ -119,7 +125,7 @@ func (m *conntrackMgr) getOrCreate(key, appID, nodeGroupID string) *conntrack {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
-	m.removeExpiredLocked(now)
+	m.sweepLocked(now)
 	if ct := m.byKey[key]; ct != nil {
 		ct.lastSeen = now
 		m.lru.MoveToBack(ct.lruElement)
@@ -414,8 +420,21 @@ func (m *conntrackMgr) remove(key string) {
 
 func (m *conntrackMgr) removeExpired() {
 	m.mu.Lock()
-	m.removeExpiredLocked(m.now())
+	now := m.now()
+	m.nextSweep = now.Add(conntrackSweepInterval)
+	m.removeExpiredLocked(now)
 	m.mu.Unlock()
+}
+
+// sweepLocked runs the expiry walk at most once per conntrackSweepInterval.
+// The walk visits every conntrack, so doing it per packet made getOrCreate
+// O(entries) under m.mu on the upload hot path.
+func (m *conntrackMgr) sweepLocked(now time.Time) {
+	if now.Before(m.nextSweep) {
+		return
+	}
+	m.nextSweep = now.Add(conntrackSweepInterval)
+	m.removeExpiredLocked(now)
 }
 
 func (m *conntrackMgr) removeExpiredLocked(now time.Time) {

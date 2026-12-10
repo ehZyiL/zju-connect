@@ -13,8 +13,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,6 +60,22 @@ var dataFramePool = sync.Pool{
 	},
 }
 
+// L3BatchFrames coalesces consecutive uplink packets that share a conntrack
+// token into one cmdDataReq frame, the way the protocol's packet count field
+// allows. The default is off: this client has only ever sent one packet per
+// frame, so whether a gateway accepts a count above one is unverified, and a
+// rejection would break upload entirely. Enable for an A/B test with
+// EASYCONNECT_L3_BATCH=1.
+var L3BatchFrames = os.Getenv("EASYCONNECT_L3_BATCH") == "1"
+
+const (
+	batchQueueSize  = 512
+	batchMaxPayload = 16 * 1024
+	// batchMaxPackets matches the frame's single-byte packet count. Encoding a
+	// 256th packet would wrap the field to zero and the peer could not parse it.
+	batchMaxPackets = 255
+)
+
 type clientInfo struct {
 	sid          string
 	sidProvider  func() (string, error)
@@ -92,6 +110,15 @@ type l3TunnelConn struct {
 	authWake           chan struct{}
 	writeFrameHook     func([]byte) error
 	dataStream         []byte
+	// outQ carries authenticated packets to the batched writer. It is nil
+	// unless L3BatchFrames is set, in which case writeAuthenticatedPacket
+	// queues instead of writing inline.
+	outQ chan dataRequest
+}
+
+type dataRequest struct {
+	token string
+	pkt   []byte
 }
 
 type authIP struct {
@@ -215,6 +242,10 @@ func newL3TunnelConn(ctx context.Context, dialTLS func(context.Context, string, 
 	go c.authLoop()
 	go c.readLoop()
 	go c.heartbeatLoop()
+	if L3BatchFrames {
+		c.outQ = make(chan dataRequest, batchQueueSize)
+		go c.dataWriteLoop()
+	}
 	return c, nil
 }
 
@@ -447,6 +478,20 @@ func (c *l3TunnelConn) writeAuthenticatedPacket(ct *conntrack, meta packetMeta, 
 	if len(token) > 0xFF {
 		return fmt.Errorf("l3-tunnel connect token too long: %d", len(token))
 	}
+	if c.outQ != nil {
+		if log.DebugEnabled() {
+			log.DebugPrintf("l3-tunnel queue data meta=%s appID=%s group=%s authID=%d tokenLen=%d pktLen=%d", formatMeta(meta), appID, nodeGroupID, ct.authID, len(token), len(pkt))
+		}
+		select {
+		case c.outQ <- dataRequest{token: token, pkt: append([]byte(nil), pkt...)}:
+			// The queue owns its copy: callers hand over a buffer they reuse for
+			// the next read (the TUN read loop does), so retaining pkt would let
+			// a later packet overwrite a queued one.
+			return nil
+		case <-c.closeCh:
+			return net.ErrClosed
+		}
+	}
 	frame := getDataPayload(token, pkt)
 	defer putDataPayload(frame)
 	payload := frame.payload
@@ -455,6 +500,56 @@ func (c *l3TunnelConn) writeAuthenticatedPacket(ct *conntrack, meta packetMeta, 
 	}
 	err := c.writeFrame(payload)
 	return err
+}
+
+// dataWriteLoop writes uplink frames in batches. Consecutive packets with the
+// same connect token become one frame, which turns "one TLS record and one
+// syscall per packet" into one per batch. A single writer keeps packet order.
+func (c *l3TunnelConn) dataWriteLoop() {
+	var carry *dataRequest
+	for {
+		var first dataRequest
+		if carry != nil {
+			first, carry = *carry, nil
+		} else {
+			select {
+			case <-c.closeCh:
+				return
+			case first = <-c.outQ:
+			}
+		}
+
+		batch := make([][]byte, 0, 16)
+		batch = append(batch, first.pkt)
+		size := len(first.pkt)
+	drain:
+		for size < batchMaxPayload && len(batch) < batchMaxPackets {
+			select {
+			case next := <-c.outQ:
+				if next.token != first.token || size+len(next.pkt) > batchMaxPayload {
+					carry = &next
+					break drain
+				}
+				batch = append(batch, next.pkt)
+				size += len(next.pkt)
+			default:
+				break drain
+			}
+		}
+
+		frame, err := getDataPayloadBatch(first.token, batch)
+		if err != nil {
+			log.DebugPrintf("l3-tunnel %v", err)
+			continue
+		}
+		err = c.writeFrame(frame.payload)
+		putDataPayload(frame)
+		if err != nil {
+			log.DebugPrintf("l3-tunnel batched write failed: %v", err)
+			_ = c.Close()
+			return
+		}
+	}
 }
 
 func (c *l3TunnelConn) notifyAuth() {
@@ -736,6 +831,42 @@ func getDataPayload(token string, packet []byte) *dataFrame {
 	payload = append(payload, packet...)
 	frame.payload = payload
 	return frame
+}
+
+// getDataPayloadBatch builds one cmdDataReq frame carrying packets that share a
+// connect token. The layout matches parseDataPayload: token, two reserved
+// bytes, the packet count, then a length-prefixed packet each.
+// getDataPayloadBatch builds one cmdDataReq frame. It rejects an oversized batch
+// instead of truncating: a silently short frame would drop packets the caller
+// believed were sent. The writer loop caps the batch, so this is a guard, not a
+// normal path.
+func getDataPayloadBatch(token string, packets [][]byte) (*dataFrame, error) {
+	if len(packets) == 0 {
+		return nil, errors.New("l3-tunnel batch is empty")
+	}
+	if len(packets) > batchMaxPackets {
+		return nil, fmt.Errorf("l3-tunnel batch of %d packets exceeds the %d-packet frame limit", len(packets), batchMaxPackets)
+	}
+	frame := dataFramePool.Get().(*dataFrame)
+	payload := frame.payload[:0]
+	required := 8 + len(token)
+	for _, packet := range packets {
+		required += 2 + len(packet)
+	}
+	if cap(payload) < required {
+		payload = make([]byte, 0, required)
+	}
+	payload = append(payload, l3Version, cmdDataReq, byte(len(token)))
+	payload = append(payload, token...)
+	payload = append(payload, 0x00, 0x00, byte(len(packets)))
+	for _, packet := range packets {
+		var lenBytes [2]byte
+		binary.BigEndian.PutUint16(lenBytes[:], uint16(len(packet)))
+		payload = append(payload, lenBytes[:]...)
+		payload = append(payload, packet...)
+	}
+	frame.payload = payload
+	return frame, nil
 }
 
 func putDataPayload(frame *dataFrame) {
@@ -1104,6 +1235,32 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// connTrackKey builds the conntrack key for one packet. It runs on the upload
+// hot path, so it appends into a stack buffer instead of fmt.Sprintf, which
+// allocated a boxing slice plus a string per endpoint and address.
 func connTrackKey(meta packetMeta) string {
-	return fmt.Sprintf("%d:%d:%s:%d-%s:%d", meta.atype, meta.proto, meta.srcIP.String(), meta.srcPort, meta.dstIP.String(), meta.dstPort)
+	var buf [96]byte
+	b := buf[:0]
+	b = strconv.AppendInt(b, int64(meta.atype), 10)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, int64(meta.proto), 10)
+	b = append(b, ':')
+	b = appendAddr(b, meta.srcIP)
+	b = append(b, ':')
+	b = strconv.AppendUint(b, uint64(meta.srcPort), 10)
+	b = append(b, '-')
+	b = appendAddr(b, meta.dstIP)
+	b = append(b, ':')
+	b = strconv.AppendUint(b, uint64(meta.dstPort), 10)
+	return string(b)
+}
+
+// appendAddr matches net.IP.String() for the addresses a packet carries: an
+// IPv4 address renders without the v4-in-v6 prefix, an IPv6 one in RFC 5952 form.
+func appendAddr(b []byte, ip net.IP) []byte {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return append(b, "<nil>"...)
+	}
+	return addr.Unmap().AppendTo(b)
 }

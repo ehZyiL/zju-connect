@@ -21,7 +21,7 @@ type L3Tunnel struct {
 	resourceIndex *ipresource.Index
 
 	conns             map[string]*l3TunnelConn
-	connsMu           sync.Mutex
+	connsMu           sync.RWMutex
 	connecting        map[string]*l3TunnelConnectCall
 	conntrackMgrs     map[string]*conntrackMgr
 	connect           func(context.Context, string, *conntrackMgr) (*l3TunnelConn, error)
@@ -143,7 +143,21 @@ func (t *L3Tunnel) Close() {
 	})
 }
 
+// getConn returns the tunnel connection for a node group. Outbound packets
+// call it for every packet, so the ready path takes a read lock only; the write
+// lock is reserved for the connect bookkeeping that mutates the maps.
 func (t *L3Tunnel) getConn(nodeGroupID string) (*l3TunnelConn, error) {
+	t.connsMu.RLock()
+	conn := t.conns[nodeGroupID]
+	call := t.connecting[nodeGroupID]
+	t.connsMu.RUnlock()
+	if conn != nil {
+		return conn, nil
+	}
+	if call != nil {
+		return t.waitConnectCall(call)
+	}
+
 	t.connsMu.Lock()
 	if conn := t.conns[nodeGroupID]; conn != nil {
 		t.connsMu.Unlock()
@@ -153,7 +167,7 @@ func (t *L3Tunnel) getConn(nodeGroupID string) (*l3TunnelConn, error) {
 		t.connsMu.Unlock()
 		return t.waitConnectCall(call)
 	}
-	call := &l3TunnelConnectCall{done: make(chan struct{})}
+	call = &l3TunnelConnectCall{done: make(chan struct{})}
 	if t.connecting == nil {
 		t.connecting = make(map[string]*l3TunnelConnectCall)
 	}

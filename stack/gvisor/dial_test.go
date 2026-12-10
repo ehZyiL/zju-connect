@@ -2,6 +2,7 @@ package gvisor
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -19,6 +20,12 @@ import (
 type blackholeClient struct{ client.Client }
 
 func (blackholeClient) CanUseTCPTunnel() bool { return false }
+
+// DialTCP refuses the per-connection tunnel so the test still exercises the L3
+// path: the stack now prefers that tunnel for any client that does not report it.
+func (blackholeClient) DialTCP(context.Context, *net.TCPAddr) (net.Conn, error) {
+	return nil, errors.New("tcp tunnel refused by the test client")
+}
 
 func TestUDPDialEmitsIPv4PacketForMappedInput(t *testing.T) {
 	g := gs.New(gs.Options{NetworkProtocols: []gs.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []gs.TransportProtocolFactory{udp.NewProtocol}})

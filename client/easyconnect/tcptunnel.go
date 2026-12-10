@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"strings"
+
+	"github.com/mythologyli/zju-connect/client"
 )
 
 func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, error) {
@@ -15,6 +17,8 @@ func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, erro
 		return nil, errors.New("TCP tunnel requires a valid IPv4 destination")
 	}
 	if c.twfID == "" {
+		// A local precondition, not a gateway statement: never cached, because
+		// the session can appear on the next login.
 		return nil, errors.New("TCP tunnel requires an authenticated session")
 	}
 
@@ -66,7 +70,18 @@ func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, erro
 			reply = append(reply, b[0])
 		}
 		if !strings.HasPrefix(string(reply), command.code+" OK\r\n") {
-			return nil, fmt.Errorf("TCP tunnel %s: unexpected response %q", command.code, reply)
+			// Only the handshake says something about the gateway as a whole.
+			// C02 is session state and C03 is per-destination: classifying
+			// either as gateway-wide would disable the tunnel for unrelated
+			// targets. C02 is deliberately not cached at all.
+			switch command.code {
+			case "C01":
+				return nil, fmt.Errorf("%w: TCP tunnel %s: unexpected response %q", client.ErrTCPTunnelUnsupported, command.code, reply)
+			case "C03":
+				return nil, fmt.Errorf("%w: TCP tunnel %s: unexpected response %q", client.ErrTCPTunnelTargetRefused, command.code, reply)
+			default:
+				return nil, fmt.Errorf("TCP tunnel %s: unexpected response %q", command.code, reply)
+			}
 		}
 	}
 

@@ -11,6 +11,16 @@ import (
 
 var ErrResourceNotFound = errors.New("resource not found")
 
+// ErrTCPTunnelUnsupported marks a gateway that refused the tunnel handshake
+// itself (C01), which is a statement about the gateway rather than a target.
+// Callers may stop retrying it for a while; they must not do so for timeouts.
+var ErrTCPTunnelUnsupported = errors.New("tcp tunnel unsupported by gateway")
+
+// ErrTCPTunnelTargetRefused marks a refusal that belongs to one destination:
+// the tunnel handshake succeeded but CONNECT RESOURCE was rejected. It says
+// nothing about other targets, so it must never disable the tunnel globally.
+var ErrTCPTunnelTargetRefused = errors.New("tcp tunnel refused for this target")
+
 type DialContextFunc func(context.Context, string, string) (net.Conn, error)
 
 // UnderlayDialer provides network connections used to reach the VPN server.
