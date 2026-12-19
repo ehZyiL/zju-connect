@@ -10,7 +10,7 @@ import (
 	"strconv"
 )
 
-const Version = 7
+const Version = 8
 const MaxMessage = 2 << 20
 const MaxDNSMessage = 65535
 const MaxDNSRequests = 16

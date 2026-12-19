@@ -29,6 +29,8 @@ type TextCaptchaChallenge struct {
 	Image      []byte
 	OutputPath string
 	Message    string
+	// Refresh retrieves another image for the current session when supported.
+	Refresh func() ([]byte, error)
 }
 
 type TextCaptchaResponse struct {

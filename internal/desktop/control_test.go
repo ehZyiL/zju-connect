@@ -18,7 +18,7 @@ func TestChallengeRejectsStaleAnswersAndCancels(t *testing.T) {
 	defer w.Close()
 	c := &control{ctx: ctx, cancel: cancel, session: "test", encoder: json.NewEncoder(w)}
 	result := make(chan string, 1)
-	go func() { value, _ := c.ask("totp", nil); result <- value }()
+	go func() { value, _ := c.ask("totp", nil, nil); result <- value }()
 	var challenge Message
 	if err := json.NewDecoder(r).Decode(&challenge); err != nil {
 		t.Fatal(err)
@@ -40,13 +40,53 @@ func TestChallengeRejectsStaleAnswersAndCancels(t *testing.T) {
 		t.Fatal("answer not delivered")
 	}
 	failed := make(chan error, 1)
-	go func() { _, err := c.ask("captcha", nil); failed <- err }()
+	go func() { _, err := c.ask("captcha", nil, nil); failed <- err }()
 	if err := json.NewDecoder(r).Decode(&challenge); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
 	if err := <-failed; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestCaptchaCanRefreshWithoutCompletingChallenge(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r, w := io.Pipe()
+	defer r.Close()
+	defer w.Close()
+	c := &control{ctx: ctx, cancel: cancel, session: "test", encoder: json.NewEncoder(w)}
+	result := make(chan string, 1)
+	go func() {
+		value, _ := c.ask("captcha", []byte("first"), func() ([]byte, error) { return []byte("second"), nil })
+		result <- value
+	}()
+	var challenge Message
+	if err := json.NewDecoder(r).Decode(&challenge); err != nil {
+		t.Fatal(err)
+	}
+	c.accept(Message{Version: Version, Session: "test", Type: "captcha_refresh", ChallengeID: challenge.ChallengeID})
+	var refreshed Message
+	if err := json.NewDecoder(r).Decode(&refreshed); err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Type != "captcha_refreshed" || refreshed.ChallengeID != challenge.ChallengeID || string(refreshed.Image) != "second" {
+		t.Fatalf("refresh event = %+v", refreshed)
+	}
+	select {
+	case <-result:
+		t.Fatal("refresh completed the challenge")
+	default:
+	}
+	c.accept(Message{Version: Version, Session: "test", Type: "answer", ChallengeID: challenge.ChallengeID, Answer: "typed-code"})
+	select {
+	case value := <-result:
+		if value != "typed-code" {
+			t.Fatalf("answer = %q", value)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("answer not delivered after refresh")
 	}
 }
 

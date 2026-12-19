@@ -65,8 +65,8 @@ func TestWorkerWithEmbeddedTrustRejectsUnauthenticatedStart(t *testing.T) {
 			if err := json.NewDecoder(&output).Decode(&response); err != nil || response.Type != scenario.response {
 				t.Fatalf("wrong worker response %q: %v", response.Type, err)
 			}
-			if scenario.response == "capabilities" && !slices.Contains(response.Capabilities, licenseCapability) {
-				t.Fatal("embedded license capability missing")
+			if scenario.response == "capabilities" && (!slices.Contains(response.Capabilities, licenseCapability) || !slices.Contains(response.Capabilities, "worker_v8")) {
+				t.Fatal("worker v8 or embedded license capability missing")
 			}
 		})
 	}

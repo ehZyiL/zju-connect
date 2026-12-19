@@ -16,23 +16,25 @@ import (
 )
 
 type control struct {
-	ctx         context.Context
-	cancel      context.CancelFunc
-	session     string
-	encoder     *json.Encoder
-	writeMu     sync.Mutex
-	mu          sync.Mutex
-	sequence    uint64
-	pendingID   string
-	pending     chan string
-	dnsMu       sync.Mutex
-	dnsHandler  dnsExchange
-	dnsPending  map[string]context.CancelFunc
-	dnsWG       sync.WaitGroup
-	flowMu      sync.Mutex
-	flowPending map[string]*flowRequest
-	flowSlots   chan struct{}
-	license     *hublicense.Guard
+	ctx            context.Context
+	cancel         context.CancelFunc
+	session        string
+	encoder        *json.Encoder
+	writeMu        sync.Mutex
+	mu             sync.Mutex
+	sequence       uint64
+	pendingID      string
+	pending        chan string
+	pendingRefresh func() ([]byte, error)
+	refreshing     bool
+	dnsMu          sync.Mutex
+	dnsHandler     dnsExchange
+	dnsPending     map[string]context.CancelFunc
+	dnsWG          sync.WaitGroup
+	flowMu         sync.Mutex
+	flowPending    map[string]*flowRequest
+	flowSlots      chan struct{}
+	license        *hublicense.Guard
 }
 
 func (c *control) emit(m Message) error {
@@ -49,7 +51,7 @@ func (c *control) emit(m Message) error {
 	return err
 }
 
-func (c *control) ask(kind string, image []byte) (string, error) {
+func (c *control) ask(kind string, image []byte, refresh func() ([]byte, error)) (string, error) {
 	if len(image) > 512<<10 {
 		return "", errors.New("captcha image too large")
 	}
@@ -57,9 +59,13 @@ func (c *control) ask(kind string, image []byte) (string, error) {
 	c.sequence++
 	id := strconv.FormatUint(c.sequence, 10)
 	answer := make(chan string, 1)
-	c.pendingID, c.pending = id, answer
+	c.pendingID, c.pending, c.pendingRefresh, c.refreshing = id, answer, refresh, false
 	c.mu.Unlock()
-	defer func() { c.mu.Lock(); c.pendingID, c.pending = "", nil; c.mu.Unlock() }()
+	defer func() {
+		c.mu.Lock()
+		c.pendingID, c.pending, c.pendingRefresh, c.refreshing = "", nil, nil, false
+		c.mu.Unlock()
+	}()
 	if err := c.emit(Message{Type: "challenge", ChallengeID: id, Kind: kind, Image: image}); err != nil {
 		return "", err
 	}
@@ -104,6 +110,37 @@ func (c *control) accept(m Message) bool {
 	if m.Type == "flow_cancel" || m.Type == "flow_prepare" {
 		return c.acceptFlow(m)
 	}
+	if m.Type == "captcha_refresh" {
+		c.mu.Lock()
+		if c.pending == nil || m.ChallengeID != c.pendingID || c.pendingRefresh == nil || c.refreshing {
+			c.mu.Unlock()
+			return true
+		}
+		refresh := c.pendingRefresh
+		id := c.pendingID
+		c.refreshing = true
+		c.mu.Unlock()
+		go func() {
+			image, err := refresh()
+			c.mu.Lock()
+			if c.pending == nil || c.pendingID != id {
+				c.mu.Unlock()
+				return
+			}
+			c.refreshing = false
+			c.mu.Unlock()
+			if err != nil {
+				_ = c.emit(Message{Type: "captcha_refreshed", ChallengeID: id, Error: "获取新验证码失败，请重试"})
+				return
+			}
+			if len(image) == 0 || len(image) > 512<<10 {
+				_ = c.emit(Message{Type: "captcha_refreshed", ChallengeID: id, Error: "网关返回的验证码图片无法显示"})
+				return
+			}
+			_ = c.emit(Message{Type: "captcha_refreshed", ChallengeID: id, Image: image})
+		}()
+		return true
+	}
 	if m.Type != "answer" || len(m.Answer) > 1024 || strings.TrimSpace(m.Answer) == "" {
 		return true
 	}
@@ -115,6 +152,7 @@ func (c *control) accept(m Message) bool {
 		default:
 		}
 		c.pendingID = "" // an answer can be consumed only once
+		c.pendingRefresh = nil
 	}
 	return true
 }

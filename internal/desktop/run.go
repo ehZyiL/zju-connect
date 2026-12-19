@@ -48,9 +48,9 @@ func RunWithOptions(input io.Reader, output io.Writer, options RunOptions) (exit
 	}
 	// A local, credential-free probe lets a host reject an incompatible Worker
 	// before it retrieves secrets or starts either VPN protocol. This optional
-	// v7 request does not advertise session-specific strict UDP capabilities.
+	// v8 request does not advertise session-specific strict UDP capabilities.
 	if first.Type == "capabilities_probe" && first.Config == nil {
-		capabilities := []string{"worker_v7", "certificate_probe", "flow_prepare", "dns_query"}
+		capabilities := []string{"worker_v8", "certificate_probe", "flow_prepare", "dns_query"}
 		if options.LicenseTrust != nil {
 			capabilities = append(capabilities, licenseCapability)
 		}
@@ -155,11 +155,11 @@ func serve(c *control, cfg Config, options RunOptions) error {
 		CertificateSHA256: cfg.CertificateSHA256,
 		ChallengeHandler: authchallenge.HandlerFuncs{
 			Code: func(ch authchallenge.CodeChallenge) (authchallenge.CodeResponse, error) {
-				value, err := c.ask(string(ch.Kind), nil)
+				value, err := c.ask(string(ch.Kind), nil, nil)
 				return authchallenge.CodeResponse{Code: value}, err
 			},
 			TextCaptcha: func(ch authchallenge.TextCaptchaChallenge) (authchallenge.TextCaptchaResponse, error) {
-				value, err := c.ask("captcha", ch.Image)
+				value, err := c.ask("captcha", ch.Image, ch.Refresh)
 				return authchallenge.TextCaptchaResponse{Code: value}, err
 			},
 		},

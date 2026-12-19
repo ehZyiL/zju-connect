@@ -33,7 +33,7 @@ additive merge, not a replacement of the fork by the embedded tree.
 | `go.mod`, `go.sum` | Keep fork versions/replacements, including local patched uTLS. Hub explicitly selects the same uTLS source (dependency replacements are not inherited). Module manifests and pinnedcert tests. |
 | `PATCH.md` | Superseded by this inventory; old claims of a v1.3.1-only, test-free patch were incomplete. |
 
-Fork-only Worker IPC v7, UDP associations, IPv6 ownership, memory limit/pools and
+Fork-only Worker IPC v8, captcha image refresh, UDP associations, IPv6 ownership, memory limit/pools and
 certificate pinning remain intact. `third_party/utls/EASYCONNECT_PATCH.md`
 documents the opt-in parser: ordinary TLS does not gain an insecure fallback.
 

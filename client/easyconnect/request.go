@@ -139,29 +139,16 @@ func (c *Client) loginAuthAndPsw(graphCodeFile string) error {
 
 	randCode := ""
 	if rndImg == "1" {
-		addr = "https://" + c.server + "/por/rand_code.csp?apiversion=1"
-		log.Printf("Request: %s", addr)
-		req, err := http.NewRequestWithContext(c.lifecycleCtx, http.MethodGet, addr, nil)
+		captchaImage, err := c.requestCaptchaImage()
 		if err != nil {
 			return err
-		}
-		req.Header.Set("Cookie", "TWFID="+c.twfID)
-		req.Header.Set("User-Agent", "EasyConnect_windows")
-
-		resp, err = c.httpClient.Do(req)
-		if err != nil {
-			return err
-		}
-		captchaImage, readErr := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return readErr
 		}
 
 		challenge := authchallenge.TextCaptchaChallenge{
 			Image:      captchaImage,
 			OutputPath: graphCodeFile,
 			Message:    "Please enter rand code:",
+			Refresh:    c.requestCaptchaImage,
 		}
 		captchaResponse, err := c.challengeHandler.HandleTextCaptcha(challenge)
 		if err != nil {
@@ -242,6 +229,24 @@ func (c *Client) loginAuthAndPsw(graphCodeFile string) error {
 	log.Printf("TWFID has been authorized")
 
 	return nil
+}
+
+func (c *Client) requestCaptchaImage() ([]byte, error) {
+	addr := "https://" + c.server + "/por/rand_code.csp?apiversion=1"
+	log.Printf("Request: %s", addr)
+	req, err := http.NewRequestWithContext(c.lifecycleCtx, http.MethodGet, addr, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Cookie", "TWFID="+c.twfID)
+	req.Header.Set("User-Agent", "EasyConnect_windows")
+	req.Header.Set("Cache-Control", "no-cache")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
 }
 
 func (c *Client) loginSMS() error {
